@@ -29,6 +29,9 @@ import {
   UserRound,
   UsersRound,
   Video,
+  Volume2,
+  Volume1,
+  VolumeX,
   X,
   type LucideIcon,
   type LucideProps,
@@ -65,6 +68,9 @@ export type AppIconName =
   | "user"
   | "users"
   | "video"
+  | "volume"
+  | "volume-low"
+  | "volume-off"
   | "warning";
 
 const icons: Record<AppIconName, LucideIcon> = {
@@ -98,6 +104,9 @@ const icons: Record<AppIconName, LucideIcon> = {
   user: UserRound,
   users: UsersRound,
   video: Video,
+  volume: Volume2,
+  "volume-low": Volume1,
+  "volume-off": VolumeX,
   warning: CircleAlert,
 };
 
