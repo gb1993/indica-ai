@@ -142,13 +142,18 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
   const [hasDisplayAudio, setHasDisplayAudio] = useState(false);
   const [frameRate, setFrameRate] = useState<30 | 60>(60);
   const [needsAudioActivation, setNeedsAudioActivation] = useState(false);
+  const [viewerVolume, setViewerVolume] = useState(1);
+  const [viewerMuted, setViewerMuted] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [usageStatus, setUsageStatus] = useState(initialUsageStatus);
   const [connectedParticipants, setConnectedParticipants] = useState<LiveStreamConnectedParticipant[]>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  const remotePlayerRef = useRef<HTMLDivElement>(null);
+  const lastAudibleVolumeRef = useRef(1);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const clientRef = useRef<SupabaseClient | null>(null);
   const baseChannelRef = useRef<RealtimeChannel | null>(null);
@@ -522,6 +527,38 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
     } else setErrorMessage(result.error);
   }
 
+  async function activateViewerAudio() {
+    const video = remoteVideoRef.current;
+    if (!video) return;
+    if (video.volume === 0) video.volume = lastAudibleVolumeRef.current;
+    video.muted = false;
+    setViewerVolume(video.volume);
+    setViewerMuted(false);
+    setNeedsAudioActivation(!(await attemptVideoPlayback(video)));
+  }
+
+  function toggleViewerAudio() {
+    const video = remoteVideoRef.current;
+    if (!video) return;
+    if (video.muted || video.volume === 0) {
+      void activateViewerAudio();
+    } else {
+      video.muted = true;
+      setViewerMuted(true);
+    }
+  }
+
+  function changeViewerVolume(volume: number) {
+    const video = remoteVideoRef.current;
+    if (!video) return;
+    if (video.volume > 0) lastAudibleVolumeRef.current = video.volume;
+    video.volume = volume;
+    video.muted = volume === 0;
+    setViewerVolume(volume);
+    setViewerMuted(volume === 0);
+    if (volume > 0 && needsAudioActivation) void activateViewerAudio();
+  }
+
   async function toggleFullscreen() {
     const video = (viewState === "hosting" ? localVideoRef.current : remoteVideoRef.current) as WebKitFullscreenVideo | null;
     if (!video) return;
@@ -536,6 +573,11 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
 
       if (video.webkitDisplayingFullscreen) {
         video.webkitExitFullscreen?.();
+        return;
+      }
+
+      if (viewState !== "hosting" && typeof remotePlayerRef.current?.requestFullscreen === "function") {
+        await remotePlayerRef.current.requestFullscreen();
         return;
       }
 
@@ -562,6 +604,10 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
   }, [localStream]);
 
   useEffect(() => {
+    if (remoteVideoRef.current) remoteVideoRef.current.volume = viewerVolume;
+  }, [viewerVolume, viewState]);
+
+  useEffect(() => {
     const handleFullscreenChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener("fullscreenchange", handleFullscreenChange);
     return () => document.removeEventListener("fullscreenchange", handleFullscreenChange);
@@ -571,8 +617,14 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
     const video = viewState === "hosting" ? localVideoRef.current : remoteVideoRef.current;
     if (!video) return;
 
-    const handleWebKitEnterFullscreen = () => setIsFullscreen(true);
-    const handleWebKitExitFullscreen = () => setIsFullscreen(false);
+    const handleWebKitEnterFullscreen = () => {
+      setIsFullscreen(true);
+      setIsNativeFullscreen(true);
+    };
+    const handleWebKitExitFullscreen = () => {
+      setIsFullscreen(false);
+      setIsNativeFullscreen(false);
+    };
     video.addEventListener("webkitbeginfullscreen", handleWebKitEnterFullscreen);
     video.addEventListener("webkitendfullscreen", handleWebKitExitFullscreen);
 
@@ -657,19 +709,56 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
           </div>
         ) : ["connecting", "watching"].includes(viewState) ? (
           <div className="space-y-4">
-            <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
-              <video ref={remoteVideoRef} autoPlay playsInline className="h-full w-full object-contain fullscreen:h-screen fullscreen:w-screen fullscreen:bg-black" />
-              <button type="button" onClick={() => void toggleFullscreen()} aria-label={isFullscreen ? "Sair da tela cheia" : "Abrir em tela cheia"} className="absolute bottom-3 right-3 grid size-10 place-items-center rounded-lg bg-black/65 text-white transition hover:bg-black/80">
-                <AppIcon name={isFullscreen ? "minimize" : "maximize"} className="size-5" />
-              </button>
+            <div ref={remotePlayerRef} className="group/player relative aspect-video w-full overflow-hidden rounded-xl bg-black fullscreen:h-screen fullscreen:w-screen fullscreen:rounded-none">
+              <video
+                ref={remoteVideoRef}
+                autoPlay
+                playsInline
+                muted={viewerMuted}
+                controls={isNativeFullscreen}
+                onVolumeChange={(event) => {
+                  const video = event.currentTarget;
+                  if (video.volume > 0) lastAudibleVolumeRef.current = video.volume;
+                  setViewerVolume(video.volume);
+                  setViewerMuted(video.muted);
+                }}
+                className="h-full w-full object-contain fullscreen:h-screen fullscreen:w-screen fullscreen:bg-black"
+              />
+              <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-linear-to-t from-black/85 to-transparent px-3 pb-2 pt-8 text-white opacity-0 transition-opacity group-focus-within/player:opacity-100 group-hover/player:opacity-100 [@media(hover:none)]:opacity-100">
+                <div role="group" aria-label="Controles de áudio da transmissão" className="group/audio flex items-center">
+                  <button
+                    type="button"
+                    onClick={toggleViewerAudio}
+                    aria-label={viewerMuted || viewerVolume === 0 ? "Reativar áudio" : "Silenciar áudio"}
+                    title={viewerMuted || viewerVolume === 0 ? "Reativar áudio" : "Silenciar áudio"}
+                    className="grid size-11 shrink-0 place-items-center rounded-lg transition hover:bg-white/15"
+                  >
+                    <AppIcon name={viewerMuted || viewerVolume === 0 ? "volume-off" : viewerVolume < 0.5 ? "volume-low" : "volume"} className="size-5" />
+                  </button>
+                  <div className="flex w-0 items-center overflow-hidden opacity-0 transition-[width,opacity] group-focus-within/audio:w-24 group-focus-within/audio:opacity-100 group-hover/audio:w-24 group-hover/audio:opacity-100 motion-reduce:transition-none [@media(hover:none)]:w-24 [@media(hover:none)]:opacity-100">
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={viewerMuted ? 0 : Math.round(viewerVolume * 100)}
+                      onChange={(event) => changeViewerVolume(Number(event.currentTarget.value) / 100)}
+                      aria-label="Volume da transmissão"
+                      aria-valuetext={viewerMuted ? "Silenciado" : `${Math.round(viewerVolume * 100)}%`}
+                      title={`Volume: ${viewerMuted ? 0 : Math.round(viewerVolume * 100)}%`}
+                      className="mx-2 h-11 w-20 shrink-0 cursor-pointer accent-white"
+                    />
+                  </div>
+                </div>
+                <button type="button" onClick={() => void toggleFullscreen()} aria-label={isFullscreen ? "Sair da tela cheia" : "Abrir em tela cheia"} title={isFullscreen ? "Sair da tela cheia" : "Abrir em tela cheia"} className="grid size-11 place-items-center rounded-lg transition hover:bg-white/15">
+                  <AppIcon name={isFullscreen ? "minimize" : "maximize"} className="size-5" />
+                </button>
+              </div>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-(--muted)">{viewState === "connecting" ? "Conectando ao servidor de mídia…" : `${availableSession?.hostName ?? "Um membro"} está compartilhando a tela.`}</p>
               {needsAudioActivation && (
-                <button type="button" className="app-button-primary" onClick={async () => {
-                  if (!remoteVideoRef.current) return;
-                  setNeedsAudioActivation(!(await attemptVideoPlayback(remoteVideoRef.current)));
-                }}>Ativar áudio</button>
+                <button type="button" className="app-button-primary" onClick={() => void activateViewerAudio()}>Ativar áudio</button>
               )}
             </div>
             <ConnectedParticipants participants={connectedParticipants} />
