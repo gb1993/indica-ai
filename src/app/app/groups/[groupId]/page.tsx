@@ -61,7 +61,7 @@ export default async function GroupPage({
     supabase.from("groups").select("id, name, description").eq("id", groupId).single(),
     supabase.from("group_members").select("role").eq("group_id", groupId).eq("user_id", authData.user!.id).eq("status", "active").single(),
     supabase.from("group_members").select("user:profiles!group_members_user_id_fkey(id, name, avatar_url)", { count: "exact" }).eq("group_id", groupId).eq("status", "active"),
-    supabase.from("contents").select("id, group_id, type, title, description, thumbnail_url, status, completed_at, creator:profiles!contents_created_by_fkey(id, name), ratings:content_ratings(rating)").eq("group_id", groupId).order("created_at", { ascending: false }),
+    supabase.from("contents").select("id, group_id, type, title, description, thumbnail_url, status, completed_at, creator:profiles!contents_created_by_fkey(id, name), ratings:content_ratings(rating)").eq("group_id", groupId).order("completed_at", { ascending: false, nullsFirst: false }).order("created_at", { ascending: false }),
     supabase.rpc("get_group_most_active_members", { p_group_id: groupId }),
     supabase
       .from("live_stream_sessions")
