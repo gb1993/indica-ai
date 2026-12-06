@@ -25,6 +25,7 @@ import {
   LIVE_STATS_INTERVAL_MS,
   type LiveStreamSession,
   type PacketCounters,
+  preferStereoOpus,
   stopMediaStream,
   type LiveStreamConnectedParticipant,
 } from "@/lib/live-stream";
@@ -33,6 +34,7 @@ import {
   type LiveStreamUsageStatus,
 } from "@/lib/live-stream-usage";
 import { createClient } from "@/lib/supabase/browser";
+import { buildAudioDiagnosticsSnapshot } from "@/lib/live-stream-audio-diagnostics";
 
 type ViewState = "idle" | "starting" | "hosting" | "connecting" | "watching" | "connection-failed" | "ended";
 type RealtimeToken = { accessToken: string; expiresAt?: number; userId: string };
@@ -149,6 +151,7 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
   const [connectedParticipants, setConnectedParticipants] = useState<LiveStreamConnectedParticipant[]>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const [isCollectingAudioDiagnostics, setIsCollectingAudioDiagnostics] = useState(false);
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
@@ -383,7 +386,7 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
     try {
       const displayMediaOptions: DisplayMediaOptionsWithAudioHints = {
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60, max: 60 } },
-        audio: true,
+        audio: { channelCount: { ideal: 2 } },
         systemAudio: "include",
         windowAudio: "system",
         surfaceSwitching: "include",
@@ -432,7 +435,8 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
           void endHosting();
         }
       };
-      await connection.setLocalDescription(await connection.createOffer());
+      const sendsStereo = stream.getAudioTracks().some((track) => (track.getSettings().channelCount ?? 1) > 1);
+      await connection.setLocalDescription(preferStereoOpus(await connection.createOffer(), sendsStereo));
       await waitForIceGathering(connection);
       const published = await callSfu<{ sessionDescription: SfuDescription }>({
         operation: "publish",
@@ -496,7 +500,7 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
       };
       const subscribed = await callSfu<SfuSubscribeResponse>({ operation: "subscribe", liveSessionId: session.id });
       await connection.setRemoteDescription(subscribed.sessionDescription);
-      await connection.setLocalDescription(await connection.createAnswer());
+      await connection.setLocalDescription(preferStereoOpus(await connection.createAnswer()));
       await waitForIceGathering(connection);
       await callSfu({
         operation: "renegotiate",
@@ -525,6 +529,44 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
       setAvailableSession(null);
       setViewState("ended");
     } else setErrorMessage(result.error);
+  }
+
+  async function downloadAudioDiagnostics() {
+    const connection = peerRef.current;
+    if (!connection || isCollectingAudioDiagnostics) return;
+    const role = viewState === "hosting" ? "host" : "viewer";
+    const stream = role === "host" ? localStreamRef.current : remoteStreamRef.current;
+    const video = role === "host" ? localVideoRef.current : remoteVideoRef.current;
+    setIsCollectingAudioDiagnostics(true);
+    try {
+      const startedAt = performance.now();
+      const samples = [];
+      for (let index = 0; index < 3; index += 1) {
+        if (index) await new Promise<void>((resolve) => window.setTimeout(resolve, 2_000));
+        if (peerRef.current !== connection || connection.connectionState !== "connected") {
+          throw new Error("A transmissão mudou durante a coleta. Tente novamente com ela conectada.");
+        }
+        const stats = await connection.getStats();
+        samples.push({
+          elapsedMs: Math.round(performance.now() - startedAt),
+          ...buildAudioDiagnosticsSnapshot(stats, stream, video),
+        });
+      }
+      if (peerRef.current !== connection || connection.connectionState !== "connected") {
+        throw new Error("A transmissão mudou durante a coleta. Tente novamente com ela conectada.");
+      }
+      const report = { version: 1, capturedAt: new Date().toISOString(), browser: navigator.userAgent, role, samples };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `indica-ai-audio-${role}-${Date.now()}.json`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "Não foi possível coletar o diagnóstico de áudio.");
+    } finally {
+      setIsCollectingAudioDiagnostics(false);
+    }
   }
 
   async function activateViewerAudio() {
@@ -683,7 +725,12 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
             <span className="size-2 rounded-full bg-red-500" /> AO VIVO
           </span>
           {(viewState === "hosting" || viewState === "watching") && (
-            <span className="text-sm text-(--muted)">{participantCount} {participantCount === 1 ? "participante" : "participantes"}</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm text-(--muted)">{participantCount} {participantCount === 1 ? "participante" : "participantes"}</span>
+              <button type="button" onClick={() => void downloadAudioDiagnostics()} disabled={isCollectingAudioDiagnostics} className="app-button-secondary text-xs" title="Baixa dados técnicos do áudio, sem gravar som nem incluir credenciais.">
+                {isCollectingAudioDiagnostics ? "Coletando diagnóstico…" : "Baixar diagnóstico de áudio"}
+              </button>
+            </div>
           )}
         </div>
       )}
