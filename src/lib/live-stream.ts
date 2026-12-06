@@ -4,6 +4,42 @@ export const LIVE_STALE_AFTER_MS = 90_000;
 export const LIVE_STATS_INTERVAL_MS = 3_000;
 export const LIVE_QUALITY_COOLDOWN_MS = 30_000;
 
+// RFC 7587: opus/48000/2 alone does not request stereo; the default stereo
+// preference is mono. Change only our local audio negotiation, not remote SDP.
+export function preferStereoOpus(
+  description: RTCSessionDescriptionInit,
+  sendsStereo = false,
+): RTCSessionDescriptionInit {
+  if (!description.sdp) return description;
+  const newline = description.sdp.includes("\r\n") ? "\r\n" : "\n";
+  const sections = description.sdp.split(/(?=^m=)/m);
+  const sdp = sections.map((section) => {
+    if (!/^m=audio (?!0(?:\s|$))/.test(section)) return section;
+    const lines = section.split(/\r?\n/);
+    const payloads = lines.flatMap((line) => {
+      const match = /^a=rtpmap:(\d+) opus\/48000\/2$/i.exec(line);
+      return match ? [match[1]] : [];
+    });
+    for (const payload of payloads) {
+      const fmtpPattern = new RegExp(`^a=fmtp:${payload}\\s+`, "i");
+      const index = lines.findIndex((line) => fmtpPattern.test(line));
+      const parameters = index < 0 ? [] : lines[index].replace(fmtpPattern, "").split(";").map((entry) => entry.trim()).filter(Boolean);
+      const kept = parameters.filter((entry) => !/^stereo\s*=/i.test(entry)
+        && !(sendsStereo && /^sprop-stereo\s*=/i.test(entry)));
+      kept.push("stereo=1");
+      if (sendsStereo) kept.push("sprop-stereo=1");
+      const fmtp = `a=fmtp:${payload} ${kept.join(";")}`;
+      if (index >= 0) lines[index] = fmtp;
+      else {
+        const rtpmapIndex = lines.findIndex((line) => new RegExp(`^a=rtpmap:${payload}\\s`, "i").test(line));
+        lines.splice(rtpmapIndex + 1, 0, fmtp);
+      }
+    }
+    return payloads.length ? lines.join(newline) : section;
+  }).join("");
+  return { ...description, sdp };
+}
+
 export type LiveStreamSession = {
   id: string;
   groupId: string;
