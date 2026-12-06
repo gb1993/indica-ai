@@ -386,7 +386,14 @@ export function LiveStreamPanel({ groupId, userId, memberProfiles, initialSessio
     try {
       const displayMediaOptions: DisplayMediaOptionsWithAudioHints = {
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60, max: 60 } },
-        audio: { channelCount: { ideal: 2 } },
+        // Preserve the shared media instead of applying voice-call processing.
+        // Production diagnostics showed all three filters enabled at capture.
+        audio: {
+          channelCount: { ideal: 2 },
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
         systemAudio: "include",
         windowAudio: "system",
         surfaceSwitching: "include",
